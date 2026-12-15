@@ -1,0 +1,20 @@
+# Policy locale de mlab-agent pour le SIEM. Copiée en policy.toml par
+# scripts/write-policy.sh, qui remplace le sha256 par celui du binaire de l'image.
+# Possédée par l'admin du client : rien de distant ne la modifie.
+
+enabled = true
+
+# Le tool siem ne téléverse rien en P0. Valeur factice.
+upload_hosts = ["0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com"]
+
+[tools.siem]
+path = "/usr/bin/siem-tool"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+enabled = true
+allowed_ops = ["ping", "count"]
+
+[tools.siem.settings]
+clickhouse_url = "http://clickhouse:8123"
+database = "siem"
+user = "siem_reader"
+password_file = "/run/secrets/siem_reader_password"

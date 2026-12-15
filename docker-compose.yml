@@ -1,0 +1,65 @@
+# siem-deploy P0 : syslog -> Vector -> ClickHouse <- siem-tool <- mlab-agent.
+# Contrat : CONTRACT-P0.md (§2, §4, §5). Secrets : ./secrets/*, voir README.
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.8
+    environment:
+      # Admin pour l'init et l'exploitation ; les apps utilisent siem_ingest / siem_reader.
+      CLICKHOUSE_USER: admin
+      CLICKHOUSE_PASSWORD_FILE: /run/secrets/clickhouse_admin_password
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    secrets: [clickhouse_admin_password, siem_ingest_password, siem_reader_password]
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      # Joué seulement au premier démarrage (volume vide).
+      - ./clickhouse:/docker-entrypoint-initdb.d:ro
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    healthcheck:
+      # Par l'IP du conteneur : le serveur d'init (initdb) n'écoute que sur 127.0.0.1.
+      test: ["CMD-SHELL", "wget -qO- http://$$(hostname -i | cut -d' ' -f1):8123/ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  vector:
+    image: timberio/vector:0.51.1-debian
+    # Vector ne lit pas un mot de passe depuis un fichier : le secret passe par l'env du process.
+    entrypoint: ["/bin/sh", "-c", "SIEM_INGEST_PASSWORD=$$(cat /run/secrets/siem_ingest_password) exec vector --config /etc/vector/vector.yaml"]
+    secrets: [siem_ingest_password]
+    volumes:
+      - ./vector/vector.yaml:/etc/vector/vector.yaml:ro
+    ports:
+      - "514:5514/udp"
+      - "514:5514/tcp"
+    depends_on:
+      clickhouse: { condition: service_healthy }
+    restart: unless-stopped
+
+  agent:
+    image: siem-agent:dev
+    environment:
+      MLAB_AGENT_CONFIG_DIR: /var/lib/mlab-agent
+      MLAB_SERVER: ${MLAB_SERVER:-}
+      MLAB_ENROLL_CODE: ${MLAB_ENROLL_CODE:-}
+      MLAB_EXPECT_FINGERPRINT: ${MLAB_EXPECT_FINGERPRINT:-}
+    secrets: [siem_reader_password]
+    volumes:
+      - agent-data:/var/lib/mlab-agent
+      # Policy montée par l'admin, jamais générée par l'agent (§2).
+      - ./policy.toml:/var/lib/mlab-agent/policy.toml:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      clickhouse: { condition: service_healthy }
+    restart: unless-stopped
+
+secrets:
+  clickhouse_admin_password: { file: ./secrets/clickhouse_admin_password }
+  siem_ingest_password: { file: ./secrets/siem_ingest_password }
+  siem_reader_password: { file: ./secrets/siem_reader_password }
+
+volumes:
+  clickhouse-data:
+  agent-data:

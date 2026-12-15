@@ -1,0 +1,44 @@
+# §5 du contrat P0 : syslog (UDP + TCP, port 5514) -> siem.events.
+sources:
+  syslog_udp:
+    type: syslog
+    mode: udp
+    address: 0.0.0.0:5514
+  syslog_tcp:
+    type: syslog
+    mode: tcp
+    address: 0.0.0.0:5514
+
+transforms:
+  to_events:
+    type: remap
+    inputs: [syslog_udp, syslog_tcp]
+    source: |
+      sev = {"emerg": 0, "alert": 1, "crit": 2, "err": 3, "warning": 4, "notice": 5, "info": 6, "debug": 7}
+      raw = encode_json(.)
+      s = get(sev, [to_string(.severity) ?? ""]) ?? 0
+      if !is_integer(s) { s = 0 }
+      t = .timestamp
+      if !is_timestamp(t) { t = now() }
+      . = {
+        "time": format_timestamp!(t, "%Y-%m-%d %H:%M:%S%.3f", timezone: "UTC"),
+        "source": "syslog",
+        "host": to_string(.hostname) ?? "",
+        "severity": s,
+        "message": to_string(.message) ?? "",
+        "raw": raw
+      }
+
+sinks:
+  clickhouse:
+    type: clickhouse
+    inputs: [to_events]
+    endpoint: http://clickhouse:8123
+    database: siem
+    table: events
+    auth:
+      strategy: basic
+      user: siem_ingest
+      password: "${SIEM_INGEST_PASSWORD}"
+    batch:
+      timeout_secs: 1
