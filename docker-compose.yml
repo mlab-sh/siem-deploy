@@ -26,7 +26,8 @@ services:
   vector:
     image: timberio/vector:0.51.1-debian
     # Vector ne lit pas un mot de passe depuis un fichier : le secret passe par l'env du process.
-    entrypoint: ["/bin/sh", "-c", "SIEM_INGEST_PASSWORD=$$(cat /run/secrets/siem_ingest_password) exec vector --config /etc/vector/vector.yaml"]
+    # Secret illisible : on s'arrête avec un message, au lieu de tourner avec un mot de passe vide.
+    entrypoint: ["/bin/sh", "-c", "p=$$(cat /run/secrets/siem_ingest_password) || { echo \"siem_ingest_password illisible (uid $$(id -u)) : lancer scripts/init-secrets.sh\" >&2; exit 1; }; SIEM_INGEST_PASSWORD=$$p exec vector --config /etc/vector/vector.yaml"]
     secrets: [siem_ingest_password]
     volumes:
       - ./vector/vector.yaml:/etc/vector/vector.yaml:ro
@@ -36,6 +37,14 @@ services:
     depends_on:
       clickhouse: { condition: service_healthy }
     restart: unless-stopped
+
+  # Vérifie, avec l'image et l'uid de l'agent, que son secret est lisible. Sinon l'agent
+  # ne démarre pas et `docker compose up` affiche la raison (le tool, lui, mourrait en WARN).
+  secrets-check:
+    image: siem-agent:dev
+    entrypoint: ["/bin/sh", "-c", "test -r /run/secrets/siem_reader_password || { echo \"siem_reader_password illisible par l'agent (uid $$(id -u)) : lancer scripts/init-secrets.sh (fichiers 644)\" >&2; exit 1; }"]
+    secrets: [siem_reader_password]
+    restart: "no"
 
   agent:
     image: siem-agent:dev
@@ -53,6 +62,7 @@ services:
       - "host.docker.internal:host-gateway"
     depends_on:
       clickhouse: { condition: service_healthy }
+      secrets-check: { condition: service_completed_successfully }
     restart: unless-stopped
 
 secrets:
