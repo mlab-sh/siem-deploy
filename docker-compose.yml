@@ -25,44 +25,87 @@ services:
 
   vector:
     image: timberio/vector:0.51.1-debian
-    # Vector ne lit pas un mot de passe depuis un fichier : le secret passe par l'env du process.
-    # Secret illisible : on s'arrête avec un message, au lieu de tourner avec un mot de passe vide.
-    entrypoint: ["/bin/sh", "-c", "p=$$(cat /run/secrets/siem_ingest_password) || { echo \"siem_ingest_password illisible (uid $$(id -u)) : lancer scripts/init-secrets.sh\" >&2; exit 1; }; SIEM_INGEST_PASSWORD=$$p exec vector --config /etc/vector/vector.yaml"]
+    # Le mot de passe ClickHouse est lu par Vector dans /run/secrets (backend `directory`,
+    # vector.yaml), jamais mis dans son environnement. Secret illisible : on s'arrête avec un message.
+    # --watch-config : un fichier poussé dans managed/vector/ recharge Vector sans redémarrage ;
+    # refusé, Vector garde la conf qui tourne. Au démarrage, une conf poussée invalide ferait
+    # sortir Vector : on démarre alors sur vector.yaml seul, pour que syslog continue d'arriver.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        test -r /run/secrets/siem_ingest_password || { echo "siem_ingest_password illisible (uid $$(id -u)) : lancer scripts/init-secrets.sh" >&2; exit 1; }
+        base=/etc/vector/vector.yaml; managed=/etc/vector/managed
+        if out=$$(vector validate --no-environment "$$base" --config-dir "$$managed" 2>&1); then
+          exec vector --watch-config --config "$$base" --config-dir "$$managed"
+        fi
+        echo "$$out" >&2
+        echo "conf poussée (managed/vector/) refusée : démarrage sur vector.yaml seul. Corriger ou config.rollback, puis docker compose restart vector" >&2
+        exec vector --watch-config --config "$$base"
     secrets: [siem_ingest_password]
+    # Ces montages sont le vrai plafond de ce qu'une conf poussée peut lire : n'en ajouter
+    # (ex. /var/log de l'hôte pour une source file) que si l'admin l'accepte.
     volumes:
       - ./vector/vector.yaml:/etc/vector/vector.yaml:ro
+      # Seulement managed/vector/ du volume de l'agent, en lecture seule (pas agent.toml ni ses clés).
+      - type: volume
+        source: agent-data
+        target: /etc/vector/managed
+        read_only: true
+        volume: { subpath: managed/vector }
+    # Une conf poussée peut lancer des commandes dans ce conteneur (source exec) : sans capacités.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     ports:
       - "514:5514/udp"
       - "514:5514/tcp"
     depends_on:
       clickhouse: { condition: service_healthy }
+      agent-init: { condition: service_completed_successfully }
     restart: unless-stopped
 
-  # Vérifie, avec l'image et l'uid de l'agent, que son secret est lisible. Sinon l'agent
-  # ne démarre pas et `docker compose up` affiche la raison (le tool, lui, mourrait en WARN).
-  secrets-check:
-    image: siem-agent:dev
-    entrypoint: ["/bin/sh", "-c", "test -r /run/secrets/siem_reader_password || { echo \"siem_reader_password illisible par l'agent (uid $$(id -u)) : lancer scripts/init-secrets.sh (fichiers 644)\" >&2; exit 1; }"]
-    secrets: [siem_reader_password]
-    restart: "no"
-
-  agent:
-    image: siem-agent:dev
+  # Avec l'image et l'uid de l'agent, avant lui et Vector (scripts/agent-init.sh) : vérifie son
+  # secret, crée managed/vector/ (monté par Vector) et, au premier démarrage, enrôle l'agent.
+  # La policy relue dans siem.mlab.sh arrive signée à l'enrôlement ; l'agent l'écrit dans son
+  # volume en épinglant le sha256 de siem-tool. Sans policy.toml, l'agent ne démarre pas.
+  agent-init:
+    # Image publiée par la CI de siem-executor, version épinglée dans .env (README, Mise à jour).
+    # En dev : SIEM_AGENT_IMAGE=siem-agent SIEM_AGENT_VERSION=dev (image construite en local).
+    image: ${SIEM_AGENT_IMAGE:-ghcr.io/mlab-sh/siem-agent}:${SIEM_AGENT_VERSION:-0.1.0}
+    entrypoint: ["/bin/sh", "/usr/local/bin/agent-init"]
     environment:
       MLAB_AGENT_CONFIG_DIR: /var/lib/mlab-agent
       MLAB_SERVER: ${MLAB_SERVER:-}
       MLAB_ENROLL_CODE: ${MLAB_ENROLL_CODE:-}
       MLAB_EXPECT_FINGERPRINT: ${MLAB_EXPECT_FINGERPRINT:-}
+      MLAB_AGENT_LABEL: ${MLAB_AGENT_LABEL:-}
     secrets: [siem_reader_password]
     volumes:
       - agent-data:/var/lib/mlab-agent
-      # Policy montée par l'admin, jamais générée par l'agent (§2).
-      - ./policy.toml:/var/lib/mlab-agent/policy.toml:ro
+      - ./scripts/agent-init.sh:/usr/local/bin/agent-init:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: "no"
+
+  agent:
+    image: ${SIEM_AGENT_IMAGE:-ghcr.io/mlab-sh/siem-agent}:${SIEM_AGENT_VERSION:-0.1.0}
+    environment:
+      MLAB_AGENT_CONFIG_DIR: /var/lib/mlab-agent
+    secrets: [siem_reader_password]
+    volumes:
+      - agent-data:/var/lib/mlab-agent
+      # La policy est à l'admin (D1) : en lecture seule pour l'agent qui tourne. Elle ne change
+      # que par scripts/write-policy.sh ou un nouvel enrôlement, jamais à distance.
+      - type: volume
+        source: agent-data
+        target: /var/lib/mlab-agent/policy.toml
+        read_only: true
+        volume: { subpath: policy.toml }
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
       clickhouse: { condition: service_healthy }
-      secrets-check: { condition: service_completed_successfully }
+      agent-init: { condition: service_completed_successfully }
     restart: unless-stopped
 
 secrets:

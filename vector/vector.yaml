@@ -1,4 +1,16 @@
 # §5 du contrat P0 : syslog (UDP + TCP, port 5514) -> siem.events.
+# Les fichiers poussés par mlab (managed/vector/ de l'agent, P3) s'ajoutent à
+# celui-ci : un transform nommé `to_siem_*` qui sort le schéma de siem.events
+# est pris par le sink `clickhouse` sans toucher à ce fichier.
+# Le mot de passe ClickHouse vient du fichier secret monté par compose, lu par le
+# backend `directory` de Vector : il n'est pas dans l'environnement du process,
+# donc hors de portée de get_env_var en VRL.
+secret:
+  files:
+    type: directory
+    path: /run/secrets
+    remove_trailing_whitespace: true
+
 sources:
   syslog_udp:
     type: syslog
@@ -10,7 +22,7 @@ sources:
     address: 0.0.0.0:5514
 
 transforms:
-  to_events:
+  to_siem_syslog:
     type: remap
     inputs: [syslog_udp, syslog_tcp]
     source: |
@@ -32,13 +44,14 @@ transforms:
 sinks:
   clickhouse:
     type: clickhouse
-    inputs: [to_events]
+    # Le joker doit toujours trouver un composant : to_siem_syslog est là.
+    inputs: ["to_siem_*"]
     endpoint: http://clickhouse:8123
     database: siem
     table: events
     auth:
       strategy: basic
       user: siem_ingest
-      password: "${SIEM_INGEST_PASSWORD}"
+      password: "SECRET[files.siem_ingest_password]"
     batch:
       timeout_secs: 1

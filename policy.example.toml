@@ -18,3 +18,31 @@ clickhouse_url = "http://clickhouse:8123"
 database = "siem"
 user = "siem_reader"
 password_file = "/run/secrets/siem_reader_password"
+
+# --- Conf distante depuis siem.mlab.sh (P3) : désactivée par défaut ---------
+# Décommenter les lignes « # » ci-dessous (ou scripts/write-policy.sh --remote).
+# Sans [remote], ou avec enabled = false, l'agent refuse toute conf poussée et
+# toute mise à jour (remote_disabled). [remote] est un plafond : mlab ne peut
+# ni ajouter un tool, ni changer un path ou un sha256, ni élargir allowed_ops
+# ou upload_hosts. Chaque conf appliquée, refusée ou annulée est une ligne de
+# audit.jsonl ; l'agent garde la version courante et la précédente.
+# [remote]
+# enabled = true
+#
+## Aucun réglage du tool siem n'est ouvert : clickhouse_url, user et
+## password_file enverraient le mot de passe de siem_reader ailleurs ou liraient
+## un autre fichier. Une clé ajoutée ici devient modifiable par mlab.
+# [remote.tools.siem]
+# keys = []
+#
+## Fichiers poussés dans managed/vector/, rechargés par Vector (--watch-config).
+## L'agent n'accepte que des sources des types listés (défaut : file, syslog,
+## journald, contrat P3 D7) et des transforms to_siem_* ; Vector ne lit que ce
+## qui est monté dans son conteneur (voir README).
+# [remote.vector]
+# enabled = true
+#
+## En conteneur, rien ne se met à jour sur place : siem.mlab.sh affiche la
+## commande à lancer (voir README, Mise à jour).
+# [remote.update]
+# packages = ["mlab-agent", "siem-tool"]
